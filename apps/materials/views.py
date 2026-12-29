@@ -1,8 +1,8 @@
 from decimal import Decimal
 
-from django.db.models import Sum
+from django.db.models import ProtectedError, Sum
 from django.db.models.functions import Coalesce
-from rest_framework import viewsets
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -39,6 +39,22 @@ class MaterialCategoryViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
 
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        try:
+            self.perform_destroy(instance)
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "This category is referenced by materials and cannot be deleted. "
+                        "Archive it instead by updating is_active to false."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class MaterialViewSet(viewsets.ModelViewSet):
     serializer_class = MaterialSerializer
@@ -52,6 +68,22 @@ class MaterialViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        try:
+            self.perform_destroy(instance)
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "This material is referenced by project entries and cannot be deleted. "
+                        "Archive it instead by updating is_active to false."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class SupplierViewSet(viewsets.ModelViewSet):
@@ -96,7 +128,7 @@ class MaterialEntryViewSet(ProjectScopedViewSetMixin, viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        serializer.save(project=self.get_project(), created_by=self.request.user)
 
     @action(detail=False, methods=["get"])
     def summary(self, request, project_pk=None):
@@ -118,7 +150,21 @@ class MaterialEntryViewSet(ProjectScopedViewSetMixin, viewsets.ModelViewSet):
         )
         return Response({
             "entries": qs.count(),
-            "total_amount": total["t"],
-            "by_category": list(by_category),
-            "by_material": list(by_material),
+            "total_amount": f"{total['t']:.2f}",
+            "by_category": [
+                {
+                    "material__category__name": row["material__category__name"],
+                    "total": f"{(row['total'] or ZERO):.2f}",
+                }
+                for row in by_category
+            ],
+            "by_material": [
+                {
+                    "material__name": row["material__name"],
+                    "material__unit__short_name": row["material__unit__short_name"],
+                    "total_qty": f"{(row['total_qty'] or ZERO):.2f}",
+                    "total_amount": f"{(row['total_amount'] or ZERO):.2f}",
+                }
+                for row in by_material
+            ],
         })
